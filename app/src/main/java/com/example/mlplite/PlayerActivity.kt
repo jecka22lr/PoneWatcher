@@ -1,49 +1,90 @@
 package com.example.mlplite
 
 import android.app.Activity
+import android.graphics.Color
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.Toast
 import android.widget.VideoView
 import org.jsoup.Jsoup
 import kotlin.concurrent.thread
 
 class PlayerActivity : Activity() {
+    private lateinit var root: FrameLayout
     private lateinit var videoView: VideoView
     private lateinit var subHelper: SubtitlePlayerHelper
+    private lateinit var controlsBar: LinearLayout
+    private lateinit var prevBtn: Button
+    private lateinit var playPauseBtn: Button
+    private lateinit var nextBtn: Button
+    private lateinit var seekBar: SeekBar
 
     private var currentPageUrl: String = ""
     private var parsedEpisode: ParsedEpisode? = null
     private var activeRes: String = "480p"
     private var activeSubs: String = "en"
     private var resumePositionMs: Int = 0
+    private var isUserSeeking: Boolean = false
+
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val autoHideRunnable = Runnable { hideControls() }
+    private val seekSyncRunnable = object : Runnable {
+        override fun run() {
+            if (!isUserSeeking && videoView.duration > 0) {
+                seekBar.max = videoView.duration
+                seekBar.progress = videoView.currentPosition
+            }
+            uiHandler.postDelayed(this, 500L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideStatusBar()
 
-        val root = FrameLayout(this)
+        root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true
+            isFocusable = false
+            setOnClickListener { toggleControls() }
+        }
+
         videoView = VideoView(this).apply {
             isFocusable = true
             isFocusableInTouchMode = false
-            requestFocus()
+            setOnClickListener { toggleControls() }
         }
-        root.addView(
-            videoView,
-            ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+        val videoParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            Gravity.CENTER
         )
+        root.addView(videoView, videoParams)
 
         subHelper = SubtitlePlayerHelper(this)
         subHelper.attachToRoot(root)
+
+        buildControlsOverlay()
+        root.addView(controlsBar)
+
         setContentView(root)
+        videoView.requestFocus()
 
         activeRes = Prefs.getRes(this)
         activeSubs = Prefs.getSubs(this)
@@ -51,6 +92,175 @@ class PlayerActivity : Activity() {
         val rawUrl = intent.getStringExtra("PAGE_URL") ?: return
         currentPageUrl = MlpParser.rewriteUrlForLang(rawUrl, Prefs.getLang(this))
         loadEpisode(currentPageUrl, seekToMs = 0)
+    }
+
+    private fun buildControlsOverlay() {
+        prevBtn = Button(this).apply {
+            text = "Prev"
+            isFocusable = true
+            setOnClickListener {
+                resetAutoHide()
+                val prevEp = parsedEpisode?.prevUrl
+                if (!prevEp.isNullOrBlank()) {
+                    loadEpisode(prevEp, seekToMs = 0)
+                } else {
+                    Toast.makeText(this@PlayerActivity, "No previous episode", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        playPauseBtn = Button(this).apply {
+            text = "Pause"
+            isFocusable = true
+            setOnClickListener {
+                resetAutoHide()
+                togglePlayPause()
+            }
+        }
+
+        nextBtn = Button(this).apply {
+            text = "Next"
+            isFocusable = true
+            setOnClickListener {
+                resetAutoHide()
+                val nextEp = parsedEpisode?.nextUrl
+                if (!nextEp.isNullOrBlank()) {
+                    loadEpisode(nextEp, seekToMs = 0)
+                } else {
+                    Toast.makeText(this@PlayerActivity, "No next episode", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        seekBar = SeekBar(this).apply {
+            isFocusable = true
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        resetAutoHide()
+                    }
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    isUserSeeking = true
+                    resetAutoHide()
+                }
+
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    isUserSeeking = false
+                    val target = sb?.progress ?: 0
+                    videoView.seekTo(target)
+                    subHelper.clearSubtitle()
+                    resetAutoHide()
+                }
+            })
+            setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            val target = (progress + 10_000).coerceAtMost(max.coerceAtLeast(0))
+                            progress = target
+                            videoView.seekTo(target)
+                            subHelper.clearSubtitle()
+                            resetAutoHide()
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            val target = (progress - 10_000).coerceAtLeast(0)
+                            progress = target
+                            videoView.seekTo(target)
+                            subHelper.clearSubtitle()
+                            resetAutoHide()
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
+        }
+
+        val buttonRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            addView(prevBtn)
+            addView(playPauseBtn)
+            addView(nextBtn)
+        }
+
+        controlsBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xDD111111.toInt())
+            setPadding(24, 14, 24, 18)
+            visibility = View.GONE
+            isFocusable = false
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+            addView(seekBar, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(buttonRow, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    private fun hideStatusBar() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.let { controller ->
+                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                )
+        }
+    }
+
+    private fun showControls() {
+        hideStatusBar()
+        playPauseBtn.text = if (videoView.isPlaying) "Pause" else "Play"
+        if (videoView.duration > 0) {
+            seekBar.max = videoView.duration
+            seekBar.progress = videoView.currentPosition
+        }
+        controlsBar.visibility = View.VISIBLE
+        playPauseBtn.requestFocus()
+        resetAutoHide()
+    }
+
+    private fun hideControls() {
+        uiHandler.removeCallbacks(autoHideRunnable)
+        controlsBar.visibility = View.GONE
+        hideStatusBar()
+        videoView.requestFocus()
+    }
+
+    private fun toggleControls() {
+        if (controlsBar.visibility == View.VISIBLE) {
+            hideControls()
+        } else {
+            showControls()
+        }
+    }
+
+    private fun resetAutoHide() {
+        uiHandler.removeCallbacks(autoHideRunnable)
+        uiHandler.postDelayed(autoHideRunnable, 4_000L)
+    }
+
+    private fun togglePlayPause() {
+        if (videoView.isPlaying) {
+            videoView.pause()
+            playPauseBtn.text = "Play"
+        } else {
+            videoView.start()
+            playPauseBtn.text = "Pause"
+        }
     }
 
     private fun loadEpisode(pageUrl: String, seekToMs: Int) {
@@ -93,14 +303,22 @@ class PlayerActivity : Activity() {
     }
 
     private fun startPlayback(streamUrl: String, srtUrl: String?) {
-        subHelper.clearSubtitle()
+        subHelper.stopTracking()
         videoView.setVideoURI(Uri.parse(streamUrl))
         videoView.setOnPreparedListener { mp: MediaPlayer ->
+            mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_FIT)
             if (resumePositionMs > 0) {
                 mp.seekTo(resumePositionMs)
             }
-            subHelper.onPrepared(mp, srtUrl, enabled = activeSubs != "none")
+            seekBar.max = mp.duration.coerceAtLeast(0)
+            seekBar.progress = videoView.currentPosition
+            subHelper.startTracking(srtUrl, enabled = activeSubs != "none") {
+                videoView.currentPosition
+            }
             mp.start()
+            playPauseBtn.text = "Pause"
+            uiHandler.removeCallbacks(seekSyncRunnable)
+            uiHandler.post(seekSyncRunnable)
         }
         videoView.setOnErrorListener { _, _, _ ->
             Toast.makeText(this, "Playback error on stream", Toast.LENGTH_SHORT).show()
@@ -129,28 +347,40 @@ class PlayerActivity : Activity() {
         Prefs.setPref(this, Prefs.KEY_SUBS, activeSubs)
 
         if (activeSubs == "none") {
-            subHelper.toggleSubtitles(false)
+            subHelper.setSubtitlesEnabled(false)
             Toast.makeText(this, "Captions: Off", Toast.LENGTH_SHORT).show()
         } else {
             val srtUrl = parsedEpisode?.srtByLang?.get(activeSubs)
             if (srtUrl != null) {
                 Toast.makeText(this, "Captions: $activeSubs", Toast.LENGTH_SHORT).show()
-                val mpUrl = parsedEpisode?.mp4ByQuality?.get(activeRes)
-                    ?: parsedEpisode?.mp4ByQuality?.values?.firstOrNull()
-                if (mpUrl != null) {
-                    startPlayback(mpUrl, srtUrl)
-                }
+                subHelper.startTracking(srtUrl, enabled = true) { videoView.currentPosition }
             } else {
-                subHelper.toggleSubtitles(false)
+                subHelper.setSubtitlesEnabled(false)
                 Toast.makeText(this, "No '$activeSubs' track, captions off", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideStatusBar()
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (controlsBar.visibility == View.VISIBLE) {
+            resetAutoHide()
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                hideControls()
+                return true
+            }
+            return super.onKeyDown(keyCode, event)
+        }
+
         return when (keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                if (videoView.isPlaying) videoView.pause() else videoView.start()
+                showControls()
                 true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
@@ -196,5 +426,12 @@ class PlayerActivity : Activity() {
             }
             else -> super.onKeyDown(keyCode, event)
         }
+    }
+
+    override fun onDestroy() {
+        uiHandler.removeCallbacks(autoHideRunnable)
+        uiHandler.removeCallbacks(seekSyncRunnable)
+        subHelper.stopTracking()
+        super.onDestroy()
     }
 }
