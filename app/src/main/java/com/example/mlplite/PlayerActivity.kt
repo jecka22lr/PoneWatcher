@@ -306,13 +306,13 @@ class PlayerActivity : Activity() {
         subHelper.stopTracking()
         videoView.setVideoURI(Uri.parse(streamUrl))
         videoView.setOnPreparedListener { mp: MediaPlayer ->
-            mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_FIT)
+            mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
             if (resumePositionMs > 0) {
                 mp.seekTo(resumePositionMs)
             }
             seekBar.max = mp.duration.coerceAtLeast(0)
             seekBar.progress = videoView.currentPosition
-            subHelper.startTracking(srtUrl, enabled = activeSubs != "none") {
+            subHelper.startTracking(srtUrl, subEnabled = activeSubs != "none") {
                 videoView.currentPosition
             }
             mp.start()
@@ -353,7 +353,7 @@ class PlayerActivity : Activity() {
             val srtUrl = parsedEpisode?.srtByLang?.get(activeSubs)
             if (srtUrl != null) {
                 Toast.makeText(this, "Captions: $activeSubs", Toast.LENGTH_SHORT).show()
-                subHelper.startTracking(srtUrl, enabled = true) { videoView.currentPosition }
+                subHelper.startTracking(srtUrl, subEnabled = true) { videoView.currentPosition }
             } else {
                 subHelper.setSubtitlesEnabled(false)
                 Toast.makeText(this, "No '$activeSubs' track, captions off", Toast.LENGTH_SHORT).show()
