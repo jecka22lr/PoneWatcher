@@ -25,15 +25,18 @@ jobs:
 
       - name: Build Debug APK
         run: |
+          if [ -d "PoneWatcher" ] && [ ! -f "build.gradle" ]; then
+            cd PoneWatcher
+          fi
           if [ -f ./gradlew ]; then
             ./gradlew assembleDebug --no-daemon
           else
             gradle assembleDebug --no-daemon
           fi
-          mv app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/PoneWatcher.apk
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/PoneWatcher.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: PoneWatcher-apk
-          path: app/build/outputs/apk/debug/PoneWatcher.apk
+          path: "**/app/build/outputs/apk/debug/*.apk"
