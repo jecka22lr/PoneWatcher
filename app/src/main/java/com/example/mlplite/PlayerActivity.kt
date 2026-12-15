@@ -35,9 +35,8 @@ class PlayerActivity : Activity() {
     private lateinit var playPauseBtn: Button
     private lateinit var nextBtn: Button
     private lateinit var seekBar: SeekBar
-    private lateinit var startTimeText: TextView
-    private lateinit var endTimeText: TextView
     private lateinit var currentTimeText: TextView
+    private lateinit var endTimeText: TextView
 
     private var currentPageUrl: String = ""
     private var parsedEpisode: ParsedEpisode? = null
@@ -136,15 +135,11 @@ class PlayerActivity : Activity() {
     }
 
     private fun buildControlsOverlay() {
-        startTimeText = makeTimeLabel("00:00").apply {
+        currentTimeText = makeTimeLabel("00:00").apply {
             setPadding(0, 0, 12, 0)
         }
         endTimeText = makeTimeLabel("00:00").apply {
             setPadding(12, 0, 0, 0)
-        }
-        currentTimeText = makeTimeLabel("00:00").apply {
-            textSize = 13f
-            setPadding(16, 0, 0, 0)
         }
 
         prevBtn = Button(this).apply {
@@ -240,35 +235,17 @@ class PlayerActivity : Activity() {
         val seekRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(startTimeText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(currentTimeText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(seekBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(endTimeText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
-        val bottomRow = FrameLayout(this).apply {
-            val buttonRow = LinearLayout(this@PlayerActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                addView(prevBtn)
-                addView(playPauseBtn)
-                addView(nextBtn)
-            }
-            addView(
-                buttonRow,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
-                )
-            )
-            addView(
-                currentTimeText,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM or Gravity.END
-                )
-            )
+        val buttonRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            addView(prevBtn)
+            addView(playPauseBtn)
+            addView(nextBtn)
         }
 
         controlsBar = LinearLayout(this).apply {
@@ -283,7 +260,7 @@ class PlayerActivity : Activity() {
                 Gravity.BOTTOM
             )
             addView(seekRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(bottomRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            addView(buttonRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = 6
             })
         }
@@ -455,7 +432,11 @@ class PlayerActivity : Activity() {
                 currentTimeText.text = formatTimestamp(pos)
             } catch (_: Exception) {
             }
-            subHelper.startTracking(srtUrl, subEnabled = activeSubs != "none") {
+            subHelper.startTracking(
+                srtUrl = srtUrl,
+                subEnabled = activeSubs != "none",
+                refererUrl = currentPageUrl
+            ) {
                 try {
                     videoView.currentPosition
                 } catch (_: Exception) {
@@ -514,7 +495,11 @@ class PlayerActivity : Activity() {
             val srtUrl = parsedEpisode?.let { resolveSubtitleUrl(it) }
             if (srtUrl != null) {
                 Toast.makeText(this, "Captions: ${activeSubs.uppercase()}", Toast.LENGTH_SHORT).show()
-                subHelper.startTracking(srtUrl, subEnabled = true) {
+                subHelper.startTracking(
+                    srtUrl = srtUrl,
+                    subEnabled = true,
+                    refererUrl = currentPageUrl
+                ) {
                     try {
                         videoView.currentPosition
                     } catch (_: Exception) {
