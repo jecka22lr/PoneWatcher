@@ -358,6 +358,7 @@ data class SrtCue(
 class SubtitlePlayerHelper(private val activity: Activity) {
     private var cues: List<SrtCue> = emptyList()
     private var enabled: Boolean = true
+    private var suspendedByHost: Boolean = false
     private var positionProvider: (() -> Int)? = null
 
     private val handler = Handler(Looper.getMainLooper())
@@ -391,6 +392,21 @@ class SubtitlePlayerHelper(private val activity: Activity) {
             rightMargin = 24
         }
         root.addView(subtitleView, params)
+        applyStyle(
+            sizeSp = Prefs.getSubSizeSp(activity),
+            textColor = Prefs.getSubColor(activity),
+            bgAlpha = Prefs.getSubAlpha(activity)
+        )
+    }
+
+    fun applyStyle(sizeSp: Float, textColor: Int, bgAlpha: Int) {
+        subtitleView.textSize = sizeSp
+        subtitleView.setTextColor(textColor)
+        val clampedAlpha = bgAlpha.coerceIn(0x00, 0xFF)
+        subtitleView.setBackgroundColor((clampedAlpha shl 24) or 0x000000)
+        if (!enabled || suspendedByHost || cues.isEmpty()) {
+            subtitleView.visibility = View.GONE
+        }
     }
 
     fun startTracking(
@@ -401,6 +417,7 @@ class SubtitlePlayerHelper(private val activity: Activity) {
     ) {
         stopTracking()
         enabled = subEnabled
+        suspendedByHost = false
         positionProvider = getPositionMs
         cues = emptyList()
         clearSubtitle()
@@ -454,7 +471,7 @@ class SubtitlePlayerHelper(private val activity: Activity) {
                             "Subtitles could not be read from this episode",
                             Toast.LENGTH_SHORT
                         ).show()
-                    } else if (enabled) {
+                    } else if (enabled && !suspendedByHost) {
                         updateForPosition()
                         handler.post(tickRunnable)
                     }
@@ -475,9 +492,20 @@ class SubtitlePlayerHelper(private val activity: Activity) {
     fun setSubtitlesEnabled(subEnabled: Boolean) {
         enabled = subEnabled
         handler.removeCallbacks(tickRunnable)
-        if (!enabled) {
+        if (!enabled || suspendedByHost) {
             clearSubtitle()
         } else if (cues.isNotEmpty()) {
+            updateForPosition()
+            handler.post(tickRunnable)
+        }
+    }
+
+    fun setHostSuspended(suspended: Boolean) {
+        suspendedByHost = suspended
+        handler.removeCallbacks(tickRunnable)
+        if (suspendedByHost) {
+            clearSubtitle()
+        } else if (enabled && cues.isNotEmpty()) {
             updateForPosition()
             handler.post(tickRunnable)
         }
@@ -495,7 +523,7 @@ class SubtitlePlayerHelper(private val activity: Activity) {
     }
 
     private fun updateForPosition() {
-        if (!enabled || cues.isEmpty()) {
+        if (!enabled || suspendedByHost || cues.isEmpty()) {
             clearSubtitle()
             return
         }
@@ -519,7 +547,6 @@ class SubtitlePlayerHelper(private val activity: Activity) {
             payload = payload.removePrefix("\uFEFF").trim()
         }
 
-        // Handle JSONP such as subReceiversubReceiver({...}) by extracting inside outer (...)
         val openParen = payload.indexOf('(')
         val closeParen = payload.lastIndexOf(')')
         if (openParen != -1 && closeParen > openParen) {
@@ -529,7 +556,6 @@ class SubtitlePlayerHelper(private val activity: Activity) {
             }
         }
 
-        // Extract "subtitle" field from JSON object if present
         if (payload.startsWith("{")) {
             val subFieldMatch = Regex(
                 """"subtitle"\s*:\s*"((?:\\.|[^"\\])*)"""",
@@ -540,7 +566,6 @@ class SubtitlePlayerHelper(private val activity: Activity) {
             }
         }
 
-        // Unescape quoted string literal
         if (payload.length >= 2 && payload.startsWith("\"") && payload.endsWith("\"")) {
             val inner = payload.substring(1, payload.length - 1)
             payload = unescapeStringLiteral(inner)
