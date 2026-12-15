@@ -42,9 +42,9 @@ object MlpParser {
             lang to resolvedUrl
         }
 
-        val prevUrl = doc.selectFirst(".prev a[href]")?.absUrl("href")
-        val nextUrl = doc.selectFirst(".next a[href]")?.absUrl("href")
-        val switchLangUrl = doc.selectFirst(".switch a[href]")?.absUrl("href")
+        val prevUrl = doc.selectFirst(".prev a[href]")?.absUrl("href")?.ifBlank { null }
+        val nextUrl = doc.selectFirst(".next a[href]")?.absUrl("href")?.ifBlank { null }
+        val switchLangUrl = doc.selectFirst(".switch a[href]")?.absUrl("href")?.ifBlank { null }
 
         return ParsedEpisode(
             mp4ByQuality = mp4ByQuality,
@@ -58,10 +58,10 @@ object MlpParser {
     fun rewriteUrlForLang(url: String, targetLang: String): String {
         val wantVo = targetLang.equals("VO", ignoreCase = true)
         return when {
-            wantVo && url.contains("/vf.php", ignoreCase = true) ->
-                url.replace(Regex("""/vf\.php""", RegexOption.IGNORE_CASE), "/vo.php")
-            !wantVo && url.contains("/vo.php", ignoreCase = true) ->
-                url.replace(Regex("""/vo\.php""", RegexOption.IGNORE_CASE), "/vf.php")
+            wantVo && url.contains("vf.php", ignoreCase = true) ->
+                url.replace(Regex("""vf\.php""", RegexOption.IGNORE_CASE), "vo.php")
+            !wantVo && url.contains("vo.php", ignoreCase = true) ->
+                url.replace(Regex("""vo\.php""", RegexOption.IGNORE_CASE), "vf.php")
             else -> url
         }
     }
