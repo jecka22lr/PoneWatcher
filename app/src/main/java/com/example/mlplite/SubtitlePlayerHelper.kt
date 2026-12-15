@@ -9,6 +9,8 @@ import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
+import android.widget.Toast
+import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 
@@ -49,37 +51,88 @@ class SubtitlePlayerHelper(private val activity: Activity) {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         ).apply {
-            bottomMargin = 56
+            bottomMargin = 64
             leftMargin = 24
             rightMargin = 24
         }
         root.addView(subtitleView, params)
     }
 
-    fun startTracking(srtUrl: String?, subEnabled: Boolean, getPositionMs: () -> Int) {
+    fun startTracking(
+        srtUrl: String?,
+        subEnabled: Boolean,
+        refererUrl: String? = null,
+        getPositionMs: () -> Int
+    ) {
         stopTracking()
         enabled = subEnabled
         positionProvider = getPositionMs
         cues = emptyList()
         clearSubtitle()
 
-        if (!enabled || srtUrl.isNullOrBlank()) return
+        if (!enabled) return
+
+        if (srtUrl.isNullOrBlank()) {
+            Toast.makeText(
+                activity,
+                "No subtitle file found for this episode",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
 
         thread {
             try {
-                val rawResponse = URL(srtUrl).openStream()
-                    .bufferedReader(Charsets.UTF_8)
-                    .use { it.readText() }
-                val cleanSrt = normalizeSrtTimestamps(extractSrtFromResponse(rawResponse))
+                val conn = (URL(srtUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                    if (!refererUrl.isNullOrBlank()) {
+                        setRequestProperty("Referer", refererUrl)
+                    }
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    activity.runOnUiThread {
+                        Toast.makeText(
+                            activity,
+                            "Subtitles unavailable (server returned HTTP $code)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    return@thread
+                }
+
+                val rawResponse = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                conn.disconnect()
+
+                val extracted = extractSrtFromResponse(rawResponse)
+                val cleanSrt = normalizeSrtTimestamps(extracted)
                 val parsed = parseSrtCues(cleanSrt)
+
                 activity.runOnUiThread {
                     cues = parsed
-                    if (cues.isNotEmpty() && enabled) {
+                    if (cues.isEmpty()) {
+                        Toast.makeText(
+                            activity,
+                            "Subtitles could not be read from this episode",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else if (enabled) {
+                        updateForPosition()
                         handler.post(tickRunnable)
                     }
                 }
             } catch (_: Exception) {
-                activity.runOnUiThread { clearSubtitle() }
+                activity.runOnUiThread {
+                    clearSubtitle()
+                    Toast.makeText(
+                        activity,
+                        "Couldn't load subtitles due to a network issue",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
     }
@@ -126,43 +179,99 @@ class SubtitlePlayerHelper(private val activity: Activity) {
     }
 
     private fun extractSrtFromResponse(rawBody: String): String {
-        val trimmed = rawBody.trim()
-        val openParen = trimmed.indexOf('(')
-        val closeParen = trimmed.lastIndexOf(')')
-        val payload = if (openParen != -1 && closeParen > openParen) {
-            trimmed.substring(openParen + 1, closeParen).trim()
-        } else {
-            trimmed
+        var payload = rawBody.trim()
+        if (payload.startsWith("\uFEFF")) {
+            payload = payload.removePrefix("\uFEFF").trim()
         }
 
+        // Handle JSONP such as subReceiversubReceiver({...}) by extracting inside outer (...)
+        val openParen = payload.indexOf('(')
+        val closeParen = payload.lastIndexOf(')')
+        if (openParen != -1 && closeParen > openParen) {
+            val beforeParen = payload.substring(0, openParen)
+            if (!beforeParen.contains("{") && !beforeParen.contains("\"")) {
+                payload = payload.substring(openParen + 1, closeParen).trim()
+            }
+        }
+
+        // Extract "subtitle" field from JSON object if present
+        if (payload.startsWith("{")) {
+            val subFieldMatch = Regex(
+                """"subtitle"\s*:\s*"((?:\\.|[^"\\])*)"""",
+                RegexOption.DOT_MATCHES_ALL
+            ).find(payload)
+            if (subFieldMatch != null) {
+                payload = "\"${subFieldMatch.groupValues[1]}\""
+            }
+        }
+
+        // Unescape quoted string literal
         if (payload.length >= 2 && payload.startsWith("\"") && payload.endsWith("\"")) {
             val inner = payload.substring(1, payload.length - 1)
-            return inner
-                .replace("\\r\\n", "\n")
-                .replace("\\n", "\n")
-                .replace("\\r", "\n")
-                .replace("\\\"", "\"")
-                .replace("\\/", "/")
-                .replace("\\\\", "\\")
-                .trim()
+            payload = unescapeStringLiteral(inner)
         }
-        return payload.replace("\r\n", "\n").trim()
+
+        return payload.replace("\r\n", "\n").replace("\r", "\n").trim()
+    }
+
+    private fun unescapeStringLiteral(input: String): String {
+        val sb = StringBuilder(input.length)
+        var i = 0
+        while (i < input.length) {
+            val c = input[i]
+            if (c == '\\' && i + 1 < input.length) {
+                when (val next = input[i + 1]) {
+                    'n' -> { sb.append('\n'); i += 2 }
+                    'r' -> { sb.append('\r'); i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    '\\' -> { sb.append('\\'); i += 2 }
+                    '"' -> { sb.append('"'); i += 2 }
+                    '\'' -> { sb.append('\''); i += 2 }
+                    '/' -> { sb.append('/'); i += 2 }
+                    'u' -> {
+                        if (i + 5 < input.length) {
+                            val hex = input.substring(i + 2, i + 6)
+                            val code = hex.toIntOrNull(16)
+                            if (code != null) {
+                                sb.append(code.toChar())
+                                i += 6
+                                continue
+                            }
+                        }
+                        sb.append(c)
+                        i += 1
+                    }
+                    else -> {
+                        sb.append(next)
+                        i += 2
+                    }
+                }
+            } else {
+                sb.append(c)
+                i += 1
+            }
+        }
+        return sb.toString()
     }
 
     private fun normalizeSrtTimestamps(srt: String): String {
-        return srt.replace(Regex("""(\d{2}:\d{2}:\d{2})\.(\d{3})"""), "$1,$2")
+        return srt.replace(Regex("""(\d{1,2}:\d{2}:\d{2})\.(\d{1,3})""")) { match ->
+            val hms = match.groupValues[1].padStart(8, '0')
+            val ms = match.groupValues[2].padEnd(3, '0')
+            "$hms,$ms"
+        }
     }
 
     private fun parseSrtCues(srt: String): List<SrtCue> {
         if (srt.isBlank()) return emptyList()
         val blocks = srt.split(Regex("""\n\s*\n"""))
         val timeLineRegex = Regex(
-            """(\d{2}):(\d{2}):(\d{2}),(\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2}),(\d{3})"""
+            """(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})"""
         )
         val result = ArrayList<SrtCue>(blocks.size)
 
         for (block in blocks) {
-            val lines = block.lines().map { it.trimEnd('\r') }.filter { it.isNotBlank() }
+            val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
             if (lines.size < 2) continue
 
             val timeMatch = timeLineRegex.find(lines[0]) ?: lines.getOrNull(1)?.let { timeLineRegex.find(it) }
@@ -172,13 +281,13 @@ class SubtitlePlayerHelper(private val activity: Activity) {
                 timeMatch.groupValues[1].toLong(),
                 timeMatch.groupValues[2].toLong(),
                 timeMatch.groupValues[3].toLong(),
-                timeMatch.groupValues[4].toLong()
+                timeMatch.groupValues[4].padEnd(3, '0').toLong()
             )
             val endMs = toMillis(
                 timeMatch.groupValues[5].toLong(),
                 timeMatch.groupValues[6].toLong(),
                 timeMatch.groupValues[7].toLong(),
-                timeMatch.groupValues[8].toLong()
+                timeMatch.groupValues[8].padEnd(3, '0').toLong()
             )
 
             val textStartIdx = if (timeLineRegex.containsMatchIn(lines[0])) 1 else 2
