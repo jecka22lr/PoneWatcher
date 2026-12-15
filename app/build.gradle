@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace 'com.example.mlplite'
+    namespace 'com.jecka22lr.PoneWatcher'
     compileSdk 30
 
     defaultConfig {
-        applicationId "com.example.mlplite"
+        applicationId "com.jecka22lr.PoneWatcher"
         minSdk 30
         targetSdk 30
         versionCode 1
