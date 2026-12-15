@@ -33,10 +33,13 @@ jobs:
           else
             gradle assembleDebug --no-daemon
           fi
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/PoneWatcher.apk
+          find . -name "*.apk" -type f
+          APK_SRC=$(find . -path "*/outputs/apk/debug/*.apk" -type f | head -n 1)
+          test -n "$APK_SRC"
+          cp "$APK_SRC" "$(dirname "$APK_SRC")/PoneWatcher.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: PoneWatcher-apk
-          path: "**/app/build/outputs/apk/debug/*.apk"
+          path: "**/PoneWatcher.apk"
