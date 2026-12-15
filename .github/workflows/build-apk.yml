@@ -19,10 +19,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Check project folder
+      - name: Build Debug APK
         run: |
           if [ -d "MLPKeypadLite" ] && [ ! -f "build.gradle" ]; then
             cd MLPKeypadLite
