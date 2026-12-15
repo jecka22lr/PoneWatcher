@@ -5,7 +5,7 @@ import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.PixelFormat
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -53,6 +53,8 @@ class PlayerActivity : Activity() {
     private var windowManager: WindowManager? = null
     private var legacyPopupView: LinearLayout? = null
     private var legacyPopupVideo: VideoView? = null
+    private var bgMediaPlayer: MediaPlayer? = null
+    private var isPlayingInBackground: Boolean = false
 
     private var currentPageUrl: String = ""
     private var currentStreamUrl: String? = null
@@ -80,18 +82,23 @@ class PlayerActivity : Activity() {
         override fun run() {
             if (isFinishingOrDestroyed) return
             try {
-                val activePlayer = if (isInLegacyOverlay) legacyPopupVideo else videoView
-                if (activePlayer != null && activePlayer.duration > 0) {
-                    val dur = activePlayer.duration
-                    val pos = activePlayer.currentPosition
-                    if (pos > 0) {
-                        lastKnownPositionMs = pos
-                    }
-                    if (!isInLegacyOverlay && !isUserSeeking) {
-                        seekBar.max = dur
-                        seekBar.progress = pos
-                        endTimeText.text = formatTimestamp(dur)
-                        currentTimeText.text = formatTimestamp(pos)
+                if (isPlayingInBackground && bgMediaPlayer != null) {
+                    val pos = bgMediaPlayer!!.currentPosition
+                    if (pos > 0) lastKnownPositionMs = pos
+                } else {
+                    val activePlayer = if (isInLegacyOverlay) legacyPopupVideo else videoView
+                    if (activePlayer != null && activePlayer.duration > 0) {
+                        val dur = activePlayer.duration
+                        val pos = activePlayer.currentPosition
+                        if (pos > 0) {
+                            lastKnownPositionMs = pos
+                        }
+                        if (!isInLegacyOverlay && !isUserSeeking) {
+                            seekBar.max = dur
+                            seekBar.progress = pos
+                            endTimeText.text = formatTimestamp(dur)
+                            currentTimeText.text = formatTimestamp(pos)
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -414,6 +421,68 @@ class PlayerActivity : Activity() {
         }
     }
 
+    private fun startBackgroundAudio(streamUrl: String, startAtMs: Int) {
+        stopBackgroundAudio()
+        try {
+            val mp = MediaPlayer().apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .build()
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    setAudioStreamType(android.media.AudioManager.STREAM_MUSIC)
+                }
+                setDataSource(this@PlayerActivity, Uri.parse(streamUrl))
+                setOnPreparedListener { player ->
+                    try {
+                        if (startAtMs > 0) player.seekTo(startAtMs)
+                        player.start()
+                        isPlayingInBackground = true
+                    } catch (_: Exception) {
+                    }
+                }
+                setOnCompletionListener {
+                    stopBackgroundAudio()
+                }
+                setOnErrorListener { _, _, _ ->
+                    stopBackgroundAudio()
+                    true
+                }
+                prepareAsync()
+            }
+            bgMediaPlayer = mp
+        } catch (_: Exception) {
+            stopBackgroundAudio()
+        }
+    }
+
+    private fun stopBackgroundAudio(): Int {
+        isPlayingInBackground = false
+        val mp = bgMediaPlayer
+        bgMediaPlayer = null
+        if (mp != null) {
+            val pos = try {
+                if (mp.currentPosition > 0) mp.currentPosition else lastKnownPositionMs
+            } catch (_: Exception) {
+                lastKnownPositionMs
+            }
+            try {
+                if (mp.isPlaying) mp.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                mp.release()
+            } catch (_: Exception) {
+            }
+            return pos
+        }
+        return lastKnownPositionMs
+    }
+
     private fun triggerPipMode() {
         val currentPos = try {
             if (videoView.currentPosition > 0) videoView.currentPosition else lastKnownPositionMs
@@ -601,14 +670,21 @@ class PlayerActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
-        try {
-            if (videoView.currentPosition > 0) {
-                lastKnownPositionMs = videoView.currentPosition
-            }
+        val wasPlaying = try {
+            if (videoView.currentPosition > 0) lastKnownPositionMs = videoView.currentPosition
+            videoView.isPlaying
         } catch (_: Exception) {
+            false
         }
         if (!isFinishing && !isInPipMode && !isInLegacyOverlay) {
-            if (!bgPlayEnabled) {
+            val stream = currentStreamUrl
+            if (bgPlayEnabled && wasPlaying && !stream.isNullOrBlank()) {
+                try {
+                    videoView.pause()
+                } catch (_: Exception) {
+                }
+                startBackgroundAudio(stream, lastKnownPositionMs)
+            } else {
                 try {
                     if (videoView.isPlaying) {
                         videoView.pause()
@@ -626,13 +702,13 @@ class PlayerActivity : Activity() {
         if (!isInPipMode && !isInLegacyOverlay) {
             hideStatusBar()
             subHelper.setHostSuspended(false)
-            if (bgPlayEnabled && resumePositionMs == 0 && lastKnownPositionMs > 0) {
-                try {
-                    if (!videoView.isPlaying && currentStreamUrl != null) {
-                        videoView.start()
-                        playPauseBtn.text = "Pause"
-                    }
-                } catch (_: Exception) {
+            if (isPlayingInBackground) {
+                val bgPos = stopBackgroundAudio()
+                lastKnownPositionMs = bgPos
+                resumePositionMs = bgPos
+                val stream = currentStreamUrl
+                if (!stream.isNullOrBlank()) {
+                    startPlayback(stream, currentSrtUrl, isRetry = true)
                 }
             }
         }
@@ -647,7 +723,7 @@ class PlayerActivity : Activity() {
         if (retryAttempts >= maxRetryAttempts) {
             Toast.makeText(
                 this,
-                "Connection lost after $maxRetryAttempts retries at ${formatTimestamp(targetPos)}",
+                "Connection lost after $maxRetryAttempts retries at${formatTimestamp(targetPos)}",
                 Toast.LENGTH_LONG
             ).show()
             return
@@ -657,7 +733,7 @@ class PlayerActivity : Activity() {
         val delayMs = 1_500L * retryAttempts
         Toast.makeText(
             this,
-            "$message (retry $retryAttempts/$maxRetryAttempts from ${formatTimestamp(targetPos)})",
+            "$message (retry$retryAttempts/$maxRetryAttempts from${formatTimestamp(targetPos)})",
             Toast.LENGTH_SHORT
         ).show()
 
@@ -777,6 +853,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun loadEpisode(pageUrl: String, seekToMs: Int, resetRetryCounter: Boolean = true) {
+        stopBackgroundAudio()
         currentPageUrl = pageUrl
         resumePositionMs = seekToMs
         lastKnownPositionMs = seekToMs
@@ -842,218 +919,4 @@ class PlayerActivity : Activity() {
                 mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
             } catch (_: Exception) {
             }
-            if (seekTarget > 0) {
-                safeSeekTo(seekTarget)
-                resumePositionMs = 0
-            }
-            try {
-                val dur = mp.duration.coerceAtLeast(0)
-                val pos = if (seekTarget > 0) seekTarget else videoView.currentPosition
-                seekBar.max = dur
-                seekBar.progress = pos
-                endTimeText.text = formatTimestamp(dur)
-                currentTimeText.text = formatTimestamp(pos)
-            } catch (_: Exception) {
-            }
-            subHelper.applyStyle(activeSubSizeSp, activeSubColor, activeSubAlpha)
-            if (currentSrtUrl != srtUrl || !isRetry) {
-                subHelper.startTracking(
-                    srtUrl = srtUrl,
-                    subEnabled = activeSubs != "none",
-                    refererUrl = currentPageUrl
-                ) {
-                    try {
-                        videoView.currentPosition
-                    } catch (_: Exception) {
-                        0
-                    }
-                }
-            }
-            try {
-                videoView.start()
-                playPauseBtn.text = "Pause"
-            } catch (_: Exception) {
-                scheduleRetryFrom(lastKnownPositionMs, "Couldn't start playback; retrying...")
-            }
-            uiHandler.post(seekSyncRunnable)
-        }
-
-        videoView.setOnInfoListener { _, what, _ ->
-            if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
-                try {
-                    if (videoView.currentPosition > 0) {
-                        lastKnownPositionMs = videoView.currentPosition
-                    }
-                } catch (_: Exception) {
-                }
-            }
-            false
-        }
-
-        videoView.setOnCompletionListener { mp ->
-            if (isFinishingOrDestroyed) return@setOnCompletionListener
-            val dur = try { mp.duration } catch (_: Exception) { 0 }
-            val pos = try { mp.currentPosition } catch (_: Exception) { lastKnownPositionMs }
-            if (dur > 10_000 && pos < dur - 5_000) {
-                scheduleRetryFrom(pos, "Stream cut off early; reconnecting...")
-            }
-        }
-
-        videoView.setOnErrorListener { _, what, extra ->
-            if (isFinishingOrDestroyed) return@setOnErrorListener true
-            val pos = try {
-                if (videoView.currentPosition > 0) videoView.currentPosition else lastKnownPositionMs
-            } catch (_: Exception) {
-                lastKnownPositionMs
-            }
-            val friendly = formatPlaybackError(what, extra)
-            scheduleRetryFrom(pos, friendly)
-            true
-        }
-
-        try {
-            videoView.setVideoURI(Uri.parse(streamUrl))
-        } catch (_: Exception) {
-            Toast.makeText(this, "The video link looks invalid", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun cycleResolution() {
-        val qualities = parsedEpisode?.mp4ByQuality?.keys?.toList().orEmpty()
-        if (qualities.size <= 1) return
-        val nextIdx = (qualities.indexOf(activeRes) + 1) % qualities.size
-        activeRes = qualities[nextIdx]
-        Prefs.setPref(this, Prefs.KEY_RES, activeRes)
-        val url = parsedEpisode?.mp4ByQuality?.get(activeRes) ?: return
-        val srtUrl = parsedEpisode?.let { resolveSubtitleUrl(it) }
-        try {
-            if (videoView.currentPosition > 0) {
-                lastKnownPositionMs = videoView.currentPosition
-                resumePositionMs = lastKnownPositionMs
-            }
-        } catch (_: Exception) {
-        }
-        Toast.makeText(this, "Resolution: $activeRes", Toast.LENGTH_SHORT).show()
-        startPlayback(url, srtUrl, isRetry = false)
-    }
-
-    private fun cycleSubtitles() {
-        val order = listOf("en", "fr", "none")
-        val nextIdx = (order.indexOf(activeSubs) + 1) % order.size
-        activeSubs = order[nextIdx]
-        Prefs.setPref(this, Prefs.KEY_SUBS, activeSubs)
-
-        if (activeSubs == "none") {
-            subHelper.setSubtitlesEnabled(false)
-            Toast.makeText(this, "Captions turned off", Toast.LENGTH_SHORT).show()
-        } else {
-            val srtUrl = parsedEpisode?.let { resolveSubtitleUrl(it) }
-            if (srtUrl != null) {
-                Toast.makeText(this, "Captions: ${activeSubs.uppercase()}", Toast.LENGTH_SHORT).show()
-                subHelper.startTracking(
-                    srtUrl = srtUrl,
-                    subEnabled = true,
-                    refererUrl = currentPageUrl
-                ) {
-                    try {
-                        videoView.currentPosition
-                    } catch (_: Exception) {
-                        0
-                    }
-                }
-            } else {
-                subHelper.setSubtitlesEnabled(false)
-                Toast.makeText(
-                    this,
-                    "No ${activeSubs.uppercase()} captions available for this episode",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && !isInPipMode) {
-            hideStatusBar()
-        }
-    }
-
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (controlsBar.visibility == View.VISIBLE) {
-            resetAutoHide()
-            if (keyCode == KeyEvent.KEYCODE_BACK) {
-                hideControls()
-                return true
-            }
-            return super.onKeyDown(keyCode, event)
-        }
-
-        return when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                showControls()
-                true
-            }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                val target = (videoView.currentPosition + 10_000).coerceAtMost(videoView.duration.coerceAtLeast(0))
-                safeSeekTo(target)
-                lastKnownPositionMs = target
-                currentTimeText.text = formatTimestamp(target)
-                subHelper.clearSubtitle()
-                true
-            }
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                val target = (videoView.currentPosition - 10_000).coerceAtLeast(0)
-                safeSeekTo(target)
-                lastKnownPositionMs = target
-                currentTimeText.text = formatTimestamp(target)
-                subHelper.clearSubtitle()
-                true
-            }
-            KeyEvent.KEYCODE_0 -> {
-                cycleResolution()
-                true
-            }
-            KeyEvent.KEYCODE_7 -> {
-                cycleSubtitles()
-                true
-            }
-            KeyEvent.KEYCODE_8 -> {
-                val switchUrl = parsedEpisode?.switchLangUrl
-                if (!switchUrl.isNullOrBlank()) {
-                    val nextLang = if (Prefs.getLang(this) == "VO") "VF" else "VO"
-                    Prefs.setPref(this, Prefs.KEY_LANG, nextLang)
-                    Toast.makeText(this, "Switching to $nextLang audio", Toast.LENGTH_SHORT).show()
-                    loadEpisode(switchUrl, seekToMs = videoView.currentPosition)
-                } else {
-                    Toast.makeText(this, "No other audio language for this episode", Toast.LENGTH_SHORT).show()
-                }
-                true
-            }
-            KeyEvent.KEYCODE_9 -> {
-                val nextEp = parsedEpisode?.nextUrl
-                if (!nextEp.isNullOrBlank()) {
-                    loadEpisode(nextEp, seekToMs = 0)
-                } else {
-                    Toast.makeText(this, "No next episode available", Toast.LENGTH_SHORT).show()
-                }
-                true
-            }
-            else -> super.onKeyDown(keyCode, event)
-        }
-    }
-
-    override fun onDestroy() {
-        isFinishingOrDestroyed = true
-        uiHandler.removeCallbacks(autoHideRunnable)
-        uiHandler.removeCallbacks(seekSyncRunnable)
-        uiHandler.removeCallbacks(retryRunnable)
-        removeLegacyFloatingPopup(resumeInActivity = false)
-        subHelper.stopTracking()
-        try {
-            videoView.stopPlayback()
-        } catch (_: Exception) {
-        }
-        super.onDestroy()
-    }
-}
+            if (seekTarget > 0)
