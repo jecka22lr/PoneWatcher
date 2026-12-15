@@ -19,9 +19,11 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
 import org.jsoup.Jsoup
+import java.util.Locale
 import kotlin.concurrent.thread
 
 class PlayerActivity : Activity() {
@@ -33,6 +35,9 @@ class PlayerActivity : Activity() {
     private lateinit var playPauseBtn: Button
     private lateinit var nextBtn: Button
     private lateinit var seekBar: SeekBar
+    private lateinit var startTimeText: TextView
+    private lateinit var endTimeText: TextView
+    private lateinit var currentTimeText: TextView
 
     private var currentPageUrl: String = ""
     private var parsedEpisode: ParsedEpisode? = null
@@ -49,8 +54,12 @@ class PlayerActivity : Activity() {
             if (isFinishingOrDestroyed) return
             try {
                 if (!isUserSeeking && videoView.duration > 0) {
-                    seekBar.max = videoView.duration
-                    seekBar.progress = videoView.currentPosition
+                    val dur = videoView.duration
+                    val pos = videoView.currentPosition
+                    seekBar.max = dur
+                    seekBar.progress = pos
+                    endTimeText.text = formatTimestamp(dur)
+                    currentTimeText.text = formatTimestamp(pos)
                 }
             } catch (_: Exception) {
             }
@@ -92,11 +101,11 @@ class PlayerActivity : Activity() {
         videoView.requestFocus()
 
         activeRes = Prefs.getRes(this)
-        activeSubs = Prefs.getSubs(this)
+        activeSubs = Prefs.getSubs(this).lowercase()
 
         val rawUrl = intent.getStringExtra("PAGE_URL")
         if (rawUrl.isNullOrBlank()) {
-            Toast.makeText(this, "Missing episode URL", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No episode link was provided", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -105,7 +114,39 @@ class PlayerActivity : Activity() {
         loadEpisode(currentPageUrl, seekToMs = 0)
     }
 
+    private fun makeTimeLabel(initialText: String = "00:00"): TextView {
+        return TextView(this).apply {
+            text = initialText
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            gravity = Gravity.CENTER_VERTICAL
+        }
+    }
+
+    private fun formatTimestamp(ms: Int): String {
+        val totalSeconds = (ms.coerceAtLeast(0)) / 1000
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        return if (hours > 0) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%02d:%02d", minutes, seconds)
+        }
+    }
+
     private fun buildControlsOverlay() {
+        startTimeText = makeTimeLabel("00:00").apply {
+            setPadding(0, 0, 12, 0)
+        }
+        endTimeText = makeTimeLabel("00:00").apply {
+            setPadding(12, 0, 0, 0)
+        }
+        currentTimeText = makeTimeLabel("00:00").apply {
+            textSize = 13f
+            setPadding(16, 0, 0, 0)
+        }
+
         prevBtn = Button(this).apply {
             text = "Prev"
             isFocusable = true
@@ -115,7 +156,7 @@ class PlayerActivity : Activity() {
                 if (!prevEp.isNullOrBlank()) {
                     loadEpisode(prevEp, seekToMs = 0)
                 } else {
-                    Toast.makeText(this@PlayerActivity, "No previous episode", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@PlayerActivity, "This is the first episode", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -138,7 +179,7 @@ class PlayerActivity : Activity() {
                 if (!nextEp.isNullOrBlank()) {
                     loadEpisode(nextEp, seekToMs = 0)
                 } else {
-                    Toast.makeText(this@PlayerActivity, "No next episode", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@PlayerActivity, "No next episode available", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -148,6 +189,7 @@ class PlayerActivity : Activity() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) {
+                        currentTimeText.text = formatTimestamp(progress)
                         resetAutoHide()
                     }
                 }
@@ -160,6 +202,7 @@ class PlayerActivity : Activity() {
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     isUserSeeking = false
                     val target = sb?.progress ?: 0
+                    currentTimeText.text = formatTimestamp(target)
                     safeSeekTo(target)
                     subHelper.clearSubtitle()
                     resetAutoHide()
@@ -171,6 +214,7 @@ class PlayerActivity : Activity() {
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             val target = (progress + 10_000).coerceAtMost(max.coerceAtLeast(0))
                             progress = target
+                            currentTimeText.text = formatTimestamp(target)
                             safeSeekTo(target)
                             subHelper.clearSubtitle()
                             resetAutoHide()
@@ -179,6 +223,7 @@ class PlayerActivity : Activity() {
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
                             val target = (progress - 10_000).coerceAtLeast(0)
                             progress = target
+                            currentTimeText.text = formatTimestamp(target)
                             safeSeekTo(target)
                             subHelper.clearSubtitle()
                             resetAutoHide()
@@ -192,12 +237,38 @@ class PlayerActivity : Activity() {
             }
         }
 
-        val buttonRow = LinearLayout(this).apply {
+        val seekRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            addView(prevBtn)
-            addView(playPauseBtn)
-            addView(nextBtn)
+            gravity = Gravity.CENTER_VERTICAL
+            addView(startTimeText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(seekBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(endTimeText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        val bottomRow = FrameLayout(this).apply {
+            val buttonRow = LinearLayout(this@PlayerActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                addView(prevBtn)
+                addView(playPauseBtn)
+                addView(nextBtn)
+            }
+            addView(
+                buttonRow,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+            addView(
+                currentTimeText,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.END
+                )
+            )
         }
 
         controlsBar = LinearLayout(this).apply {
@@ -211,8 +282,24 @@ class PlayerActivity : Activity() {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM
             )
-            addView(seekBar, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(buttonRow, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(seekRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(bottomRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = 6
+            })
+        }
+    }
+
+    private fun formatPlaybackError(what: Int, extra: Int): String {
+        return when {
+            what == MediaPlayer.MEDIA_ERROR_SERVER_DIED ||
+                extra == MediaPlayer.MEDIA_ERROR_IO ||
+                extra == MediaPlayer.MEDIA_ERROR_TIMED_OUT ->
+                "Connection interrupted while streaming this video"
+            extra == MediaPlayer.MEDIA_ERROR_UNSUPPORTED ||
+                extra == MediaPlayer.MEDIA_ERROR_MALFORMED ->
+                "This video format isn't supported on this device"
+            else ->
+                "Couldn't play this video right now"
         }
     }
 
@@ -247,8 +334,12 @@ class PlayerActivity : Activity() {
         playPauseBtn.text = if (videoView.isPlaying) "Pause" else "Play"
         try {
             if (videoView.duration > 0) {
-                seekBar.max = videoView.duration
-                seekBar.progress = videoView.currentPosition
+                val dur = videoView.duration
+                val pos = videoView.currentPosition
+                seekBar.max = dur
+                seekBar.progress = pos
+                endTimeText.text = formatTimestamp(dur)
+                currentTimeText.text = formatTimestamp(pos)
             }
         } catch (_: Exception) {
         }
@@ -290,10 +381,16 @@ class PlayerActivity : Activity() {
         }
     }
 
+    private fun resolveSubtitleUrl(parsed: ParsedEpisode): String? {
+        if (activeSubs == "none") return null
+        val lowerMap = parsed.srtByLang.mapKeys { it.key.lowercase() }
+        return lowerMap[activeSubs] ?: lowerMap["en"]
+    }
+
     private fun loadEpisode(pageUrl: String, seekToMs: Int) {
         currentPageUrl = pageUrl
         resumePositionMs = seekToMs
-        Toast.makeText(this, "Loading stream...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Loading episode...", Toast.LENGTH_SHORT).show()
 
         thread {
             try {
@@ -308,24 +405,28 @@ class PlayerActivity : Activity() {
                     ?: parsed.mp4ByQuality["480p"]
                     ?: parsed.mp4ByQuality.values.firstOrNull()
 
-                val srtUrl = if (activeSubs != "none") {
-                    parsed.srtByLang[activeSubs] ?: parsed.srtByLang["en"]
-                } else {
-                    null
-                }
+                val srtUrl = resolveSubtitleUrl(parsed)
 
                 runOnUiThread {
                     if (isFinishingOrDestroyed) return@runOnUiThread
                     if (chosenUrl.isNullOrBlank()) {
-                        Toast.makeText(this, "No MP4 stream found", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this,
+                            "No video stream was found on this page",
+                            Toast.LENGTH_LONG
+                        ).show()
                         return@runOnUiThread
                     }
                     startPlayback(chosenUrl, srtUrl)
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 runOnUiThread {
                     if (!isFinishingOrDestroyed) {
-                        Toast.makeText(this, "Load error: ${e.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this,
+                            "Couldn't load the episode page. Check your connection",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }
@@ -346,8 +447,12 @@ class PlayerActivity : Activity() {
                 safeSeekTo(resumePositionMs)
             }
             try {
-                seekBar.max = mp.duration.coerceAtLeast(0)
-                seekBar.progress = videoView.currentPosition
+                val dur = mp.duration.coerceAtLeast(0)
+                val pos = videoView.currentPosition
+                seekBar.max = dur
+                seekBar.progress = pos
+                endTimeText.text = formatTimestamp(dur)
+                currentTimeText.text = formatTimestamp(pos)
             } catch (_: Exception) {
             }
             subHelper.startTracking(srtUrl, subEnabled = activeSubs != "none") {
@@ -361,22 +466,26 @@ class PlayerActivity : Activity() {
                 videoView.start()
                 playPauseBtn.text = "Pause"
             } catch (_: Exception) {
-                Toast.makeText(this, "Unable to start playback", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this,
+                    "Couldn't start video playback",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
             uiHandler.post(seekSyncRunnable)
         }
 
         videoView.setOnErrorListener { _, what, extra ->
             if (!isFinishingOrDestroyed) {
-                Toast.makeText(this, "Playback error ($what/$extra)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, formatPlaybackError(what, extra), Toast.LENGTH_LONG).show()
             }
             true
         }
 
         try {
             videoView.setVideoURI(Uri.parse(streamUrl))
-        } catch (e: Exception) {
-            Toast.makeText(this, "Invalid video URI: ${e.message}", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "The video link looks invalid", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -387,9 +496,7 @@ class PlayerActivity : Activity() {
         activeRes = qualities[nextIdx]
         Prefs.setPref(this, Prefs.KEY_RES, activeRes)
         val url = parsedEpisode?.mp4ByQuality?.get(activeRes) ?: return
-        val srtUrl = if (activeSubs != "none") {
-            parsedEpisode?.srtByLang?.get(activeSubs) ?: parsedEpisode?.srtByLang?.get("en")
-        } else null
+        val srtUrl = parsedEpisode?.let { resolveSubtitleUrl(it) }
         Toast.makeText(this, "Resolution: $activeRes", Toast.LENGTH_SHORT).show()
         startPlayback(url, srtUrl)
     }
@@ -402,11 +509,11 @@ class PlayerActivity : Activity() {
 
         if (activeSubs == "none") {
             subHelper.setSubtitlesEnabled(false)
-            Toast.makeText(this, "Captions: Off", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Captions turned off", Toast.LENGTH_SHORT).show()
         } else {
-            val srtUrl = parsedEpisode?.srtByLang?.get(activeSubs)
+            val srtUrl = parsedEpisode?.let { resolveSubtitleUrl(it) }
             if (srtUrl != null) {
-                Toast.makeText(this, "Captions: $activeSubs", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Captions: ${activeSubs.uppercase()}", Toast.LENGTH_SHORT).show()
                 subHelper.startTracking(srtUrl, subEnabled = true) {
                     try {
                         videoView.currentPosition
@@ -416,7 +523,11 @@ class PlayerActivity : Activity() {
                 }
             } else {
                 subHelper.setSubtitlesEnabled(false)
-                Toast.makeText(this, "No '$activeSubs' track, captions off", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this,
+                    "No ${activeSubs.uppercase()} captions available for this episode",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }
@@ -446,12 +557,14 @@ class PlayerActivity : Activity() {
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 val target = (videoView.currentPosition + 10_000).coerceAtMost(videoView.duration.coerceAtLeast(0))
                 safeSeekTo(target)
+                currentTimeText.text = formatTimestamp(target)
                 subHelper.clearSubtitle()
                 true
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
                 val target = (videoView.currentPosition - 10_000).coerceAtLeast(0)
                 safeSeekTo(target)
+                currentTimeText.text = formatTimestamp(target)
                 subHelper.clearSubtitle()
                 true
             }
@@ -468,10 +581,10 @@ class PlayerActivity : Activity() {
                 if (!switchUrl.isNullOrBlank()) {
                     val nextLang = if (Prefs.getLang(this) == "VO") "VF" else "VO"
                     Prefs.setPref(this, Prefs.KEY_LANG, nextLang)
-                    Toast.makeText(this, "Switching audio: $nextLang", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Switching to $nextLang audio", Toast.LENGTH_SHORT).show()
                     loadEpisode(switchUrl, seekToMs = videoView.currentPosition)
                 } else {
-                    Toast.makeText(this, "Alternate language link unavailable", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "No other audio language for this episode", Toast.LENGTH_SHORT).show()
                 }
                 true
             }
@@ -480,7 +593,7 @@ class PlayerActivity : Activity() {
                 if (!nextEp.isNullOrBlank()) {
                     loadEpisode(nextEp, seekToMs = 0)
                 } else {
-                    Toast.makeText(this, "No next episode link", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "No next episode available", Toast.LENGTH_SHORT).show()
                 }
                 true
             }
