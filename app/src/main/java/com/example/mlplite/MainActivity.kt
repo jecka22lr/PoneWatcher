@@ -179,6 +179,8 @@ class MainActivity : Activity() {
 
     private fun crawlPageLinks(url: String) {
         Toast.makeText(this, "Loading...", Toast.LENGTH_SHORT).show()
+        val preferVo = Prefs.getLang(this).equals("VO", ignoreCase = true)
+
         thread {
             try {
                 val doc = Jsoup.connect(url)
@@ -186,7 +188,48 @@ class MainActivity : Activity() {
                     .timeout(10_000)
                     .get()
 
-                val items = doc.select("a[href]")
+                // Remove top navigation bar and footer
+                doc.select(".barre, .copyrights").remove()
+
+                // 1. Parse episode cards (<li class="list3"> inside <ul class="flex">)
+                val cardItems = doc.select("ul.flex li.list3, li.list3")
+                    .mapNotNull { card ->
+                        val links = card.select("a[href]").mapNotNull { a ->
+                            val abs = a.absUrl("href")
+                            if (abs.isBlank()) null else abs
+                        }
+                        if (links.isEmpty()) return@mapNotNull null
+
+                        val preferredLink = if (preferVo) {
+                            links.firstOrNull { it.contains("vo.php", ignoreCase = true) }
+                        } else {
+                            links.firstOrNull { it.contains("vf.php", ignoreCase = true) }
+                        } ?: links.first()
+
+                        val epLabel = card.selectFirst("b")?.text()?.trim().orEmpty()
+                        val fullTextLines = card.text()
+                            .replace("VOSTFR", "")
+                            .replace("VF", "")
+                            .trim()
+                        val titleText = if (epLabel.isNotEmpty() && fullTextLines.startsWith(epLabel)) {
+                            val rest = fullTextLines.removePrefix(epLabel).trim()
+                            if (rest.isNotEmpty()) "$epLabel - $rest" else epLabel
+                        } else {
+                            fullTextLines.ifEmpty { preferredLink.substringAfterLast('/') }
+                        }
+
+                        MenuEntry(titleText, preferredLink, MenuEntry.Kind.EPISODE)
+                    }
+                    .distinctBy { it.target }
+
+                if (cardItems.isNotEmpty()) {
+                    runOnUiThread { setList(cardItems, pushHistory = true) }
+                    return@thread
+                }
+
+                // 2. Fallback for non-card pages (comics, specials, sub-menus)
+                val bodyRoot = doc.selectFirst(".page") ?: doc.body()
+                val fallbackItems = bodyRoot.select("a[href]")
                     .mapNotNull { anchor ->
                         val abs = anchor.absUrl("href")
                         val label = anchor.text().trim().ifEmpty {
@@ -195,7 +238,13 @@ class MainActivity : Activity() {
                             abs.substringAfterLast('/').ifEmpty { abs }
                         }
 
-                        if (abs.isBlank() || abs == url || abs.contains("contact/") || abs.contains("accueil.php")) {
+                        if (abs.isBlank() ||
+                            abs == url ||
+                            abs.contains("amazon.", ignoreCase = true) ||
+                            abs.contains("priceminister.", ignoreCase = true) ||
+                            abs.contains("fnac.", ignoreCase = true) ||
+                            abs.contains("accueil.php", ignoreCase = true)
+                        ) {
                             return@mapNotNull null
                         }
 
@@ -206,7 +255,7 @@ class MainActivity : Activity() {
                                 abs.contains("vf.php", ignoreCase = true) ||
                                 abs.endsWith(".mp4", ignoreCase = true) ->
                                 MenuEntry(label, abs, MenuEntry.Kind.EPISODE)
-                            abs.contains("mlp-france.com") ->
+                            abs.contains("mlp-france.com", ignoreCase = true) ->
                                 MenuEntry(label, abs, MenuEntry.Kind.PAGE)
                             else -> null
                         }
@@ -214,10 +263,10 @@ class MainActivity : Activity() {
                     .distinctBy { it.target }
 
                 runOnUiThread {
-                    if (items.isEmpty()) {
-                        Toast.makeText(this, "No links found on page", Toast.LENGTH_SHORT).show()
+                    if (fallbackItems.isEmpty()) {
+                        Toast.makeText(this, "No items found on page", Toast.LENGTH_SHORT).show()
                     } else {
-                        setList(items, pushHistory = true)
+                        setList(fallbackItems, pushHistory = true)
                     }
                 }
             } catch (e: Exception) {
