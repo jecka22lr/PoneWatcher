@@ -21,7 +21,7 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Grant execute permission for gradlew
-        run: chmod +x gradlew || true
+        run: chmod +x gradlew PoneWatcher/gradlew 2>/dev/null || true
 
       - name: Build Debug APK
         run: |
@@ -33,10 +33,10 @@ jobs:
           else
             gradle assembleDebug --no-daemon
           fi
-          find . -name "*.apk" -type f
           APK_SRC=$(find . -path "*/outputs/apk/debug/*.apk" -type f | head -n 1)
           test -n "$APK_SRC"
           cp "$APK_SRC" "$(dirname "$APK_SRC")/PoneWatcher.apk"
+          ls -la "$(dirname "$APK_SRC")"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
